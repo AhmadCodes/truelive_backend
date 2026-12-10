@@ -56,7 +56,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.websocket]
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 PG_ADMIN_URL = os.environ.get("TRUELIVE_TEST_PG_ADMIN_URL", "postgresql://truelive@127.0.0.1:5433/postgres")
 RELAY_PYTHON = os.environ.get("TRUELIVE_RELAY_PYTHON", sys.executable)
-CLIENT_REPO = Path(os.environ.get("TRUELIVE_CLIENT_REPO", str(BACKEND_ROOT.parent / "shomer_client")))
+CLIENT_REPO = Path(os.environ.get("TRUELIVE_CLIENT_REPO", str(BACKEND_ROOT.parent / "truelive_client")))
 CLIENT_PYTHON = os.environ.get(
     "TRUELIVE_CLIENT_PYTHON", r"C:\Users\amdal\miniconda3\envs\shomer_middlewear\python.exe"
 )

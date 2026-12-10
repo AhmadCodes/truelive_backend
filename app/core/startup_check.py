@@ -48,7 +48,7 @@ KEY_INVALID = "invalid_key"
 
 # sha256(b"truelive-g1-client-jwt-constant-v1\0" + constant) of the JWT signing
 # constant compiled into TrueLive Client up to at least 1.1.1
-# (shomer_client/src/config.py:50, NEW-72). The constant itself ships in every
+# (truelive_client/src/config.py:50, NEW-72). The constant itself ships in every
 # Client binary; only this domain-separated digest is kept here.
 _G1_DOMAIN = b"truelive-g1-client-jwt-constant-v1\x00"
 CLIENT_JWT_CONSTANT_DIGESTS: Tuple[str, ...] = (

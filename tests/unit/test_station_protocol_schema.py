@@ -7,7 +7,7 @@ Run with the coverage gate off (plan 6.1):
 Covers: deterministic export and drift detection, PROTOCOL_HASH, the manifest,
 pydantic/JSON Schema parity on every fixture, the acceptance cases (51 failed
 ids, URIs with userinfo), credential-free files, and the Client's golden
-payloads (docs/station_protocol/golden, copied from shomer_client/tests/contract).
+payloads (docs/station_protocol/golden, copied from truelive_client/tests/contract).
 """
 
 import copy
