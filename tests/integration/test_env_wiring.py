@@ -101,6 +101,7 @@ def _base_env(**overrides):
     env.update(
         SECRET_KEY=secrets.token_hex(32),
         JWT_SECRET=secrets.token_hex(16),
+        SETTINGS_ENCRYPTION_KEY="",  # missing, whatever a local .env holds
         DATABASE_URL=PG_ADMIN_URL.rsplit("/", 1)[0] + "/d28_unused",
         ENVIRONMENT="test",
         REDIS_URL=f"redis://127.0.0.1:{_free_port()}/0",
@@ -278,7 +279,7 @@ def test_api_to_relay_key_parity(scratch_db):
 
     # The relay as wired before D28 (no env_file): no key, cannot decrypt.
     legacy_env = _base_env(DATABASE_URL=scratch_db, **_compose_env("websocket", dotenv, with_env_file=False))
-    assert "SETTINGS_ENCRYPTION_KEY" not in legacy_env
+    assert not legacy_env["SETTINGS_ENCRYPTION_KEY"]
     legacy = _run_python(_DECRYPT % PLAINTEXT, legacy_env)
     assert legacy["key_status"] == "no_key" and legacy["match"] is False
 

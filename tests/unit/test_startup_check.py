@@ -296,7 +296,7 @@ def test_celery_imports_pc_maintenance_and_its_task_reports_no_values(monkeypatc
 
 def _cli(env_overrides, *args):
     env = dict(os.environ)
-    env.pop("SETTINGS_ENCRYPTION_KEY", None)
+    env["SETTINGS_ENCRYPTION_KEY"] = ""  # missing, whatever a local .env holds
     env.update(env_overrides)
     return subprocess.run(
         [sys.executable, "-m", "app.core.startup_check", *args],

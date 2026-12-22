@@ -5,31 +5,38 @@ The passthrough doesn't depend on email body format — `event_type`,
 extract are: `subject` (header), `detected_at` (Date header), `body_text`
 (stored opaquely for downstream display only).
 
-We still run every committed sample through the function to confirm:
+We run differently shaped sample emails through the function to confirm:
   (a) no exception ever escapes,
   (b) constants are stable across all samples,
   (c) headers extract sensibly.
 """
 
 import email
-from pathlib import Path
 
 import pytest
 
 from app.services.alert_parsers import passthrough, EVENT_TYPE, EVENT_SUBTYPE, PARSER_ID
 
 
-SAMPLES_DIR = Path(__file__).resolve().parents[2] / "experiments" / "alerting_feature" / "email_samples"
-
-
-def _load(name: str):
-    path = SAMPLES_DIR / name
-    with open(path, "rb") as f:
-        return email.message_from_bytes(f.read())
+HEADERS = (
+    "From: alerts@example.com\n"
+    "Subject: Alarm on Channel 3 at Example Site\n"
+    "Date: Mon, 05 Jan 2026 10:15:00 +0000\n"
+    "MIME-Version: 1.0\n"
+)
+PLAIN = HEADERS + "Content-Type: text/plain; charset=utf-8\n\nPerson detected\nChannel 3\n"
+HTML_ONLY = HEADERS + "Content-Type: text/html; charset=utf-8\n\n<p>Person <b>detected</b></p>\n"
+WITH_IMAGE = HEADERS + (
+    'Content-Type: multipart/mixed; boundary="b"\n\n'
+    "--b\nContent-Type: text/plain\n\nVehicle detected\n"
+    "--b\nContent-Type: image/jpeg\nContent-Transfer-Encoding: base64\n"
+    'Content-Disposition: attachment; filename="alarm.jpg"\n\n/9j/2Q==\n--b--\n'
+)
+SAMPLES = {"plain": PLAIN, "html_only": HTML_ONLY, "with_image": WITH_IMAGE}
 
 
 def test_passthrough_returns_constant_classification():
-    msg = _load("350160735.eml")
+    msg = email.message_from_string(PLAIN)
     r = passthrough(msg)
     assert r.parser_id == PARSER_ID
     assert r.parser_confidence == "exact"
@@ -38,7 +45,7 @@ def test_passthrough_returns_constant_classification():
 
 
 def test_passthrough_extracts_headers_not_body_fields():
-    msg = _load("350160735.eml")
+    msg = email.message_from_string(PLAIN)
     r = passthrough(msg)
     # Subject comes from header
     assert r.subject and "Channel" in r.subject  # the sample's Subject mentions a channel
@@ -52,28 +59,21 @@ def test_passthrough_extracts_headers_not_body_fields():
 def test_passthrough_body_stored_opaquely():
     """body_text is preserved as a blob for downstream display, but the parser
     must not derive any field from it."""
-    msg = _load("350160735.eml")
+    msg = email.message_from_string(PLAIN)
     r = passthrough(msg)
-    assert r.body_text is not None
-    # Sanity that we got SOMETHING (the Calipsa samples have multi-line bodies)
-    assert len(r.body_text) > 0
+    assert r.body_text.split() == ["Person", "detected", "Channel", "3"]
 
 
-def test_every_sample_roundtrips_with_stable_constants():
-    """Every committed sample must produce identical event_type/subtype/parser_id.
-    This is the key contract: the system does not depend on Calipsa template
-    drift — even radically different bodies still yield the same classification.
-    """
-    samples = sorted(SAMPLES_DIR.glob("*.eml"))
-    assert samples, "expected .eml samples under experiments/alerting_feature/email_samples/"
-    for s in samples:
-        with open(s, "rb") as f:
-            msg = email.message_from_bytes(f.read())
-        r = passthrough(msg)
-        assert r.parser_id == PARSER_ID, f"parser_id drift on {s.name}"
-        assert r.event_type == EVENT_TYPE, f"event_type drift on {s.name}"
-        assert r.event_subtype == EVENT_SUBTYPE, f"event_subtype drift on {s.name}"
-        assert r.parser_confidence == "exact", f"confidence drift on {s.name}"
+@pytest.mark.parametrize("name", SAMPLES)
+def test_every_sample_roundtrips_with_stable_constants(name):
+    """Radically different bodies still yield the same classification: the
+    system does not depend on the sender's email template."""
+    r = passthrough(email.message_from_string(SAMPLES[name]))
+    assert r.parser_id == PARSER_ID
+    assert r.event_type == EVENT_TYPE
+    assert r.event_subtype == EVENT_SUBTYPE
+    assert r.parser_confidence == "exact"
+    assert "detected" in r.body_text and "<" not in r.body_text
 
 
 def test_passthrough_handles_minimal_email():

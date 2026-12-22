@@ -119,7 +119,7 @@ class TestEncodeRTSPPassword:
 
     def test_unicode_characters_in_password(self):
         """Test password with unicode characters."""
-        url = "rtsp://admin:p·ssw0rd@192.168.1.100:554/stream"
+        url = "rtsp://admin:p√°ssw0rd@192.168.1.100:554/stream"
         result = encode_rtsp_password(url)
         # Should encode unicode characters
         assert "%" in result
@@ -192,10 +192,10 @@ class TestURLProcessorEdgeCases:
         assert result_rtsps.startswith("rtsps://")
 
     def test_http_protocol(self):
-        """Test with HTTP protocol (should still work)."""
+        """An HTTP (HLS) address is never rewritten: an "@" may be part of its token."""
         url = "http://admin:p@ss@192.168.1.100:8080/stream"
         result = encode_rtsp_password(url)
-        assert "%40" in result
+        assert result == url
 
     def test_ipv6_address(self):
         """Test URL with IPv6 address."""

@@ -146,6 +146,9 @@ def test_deploy_renewal_reconnect_and_failure_report(scratch_db, monkeypatch):
     reference = _seed(Session, token, lumana, key)
     relay = worker = station = None
     logs = []
+    # Celery prefers these variables to its arguments.
+    monkeypatch.setenv("CELERY_BROKER_URL", broker)
+    monkeypatch.delenv("CELERY_RESULT_BACKEND", raising=False)
     tasks = Celery("lum-srv-test", broker=broker)
     try:
         relay = Relay(scratch_db, jwt_secret, sender_secret, **shared)

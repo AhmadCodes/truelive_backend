@@ -5,7 +5,8 @@ import pytest
 import sys
 import os
 from unittest.mock import Mock, MagicMock, patch
-from sqlalchemy import create_engine
+from sqlalchemy import MetaData, UUID, create_engine
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.pool import StaticPool
 import numpy as np
@@ -18,7 +19,9 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 from app.database import Base
 from app.models.site import Site
 from app.models.camera import Camera
+from app.models.device import Device
 from app.models.screen import Screen
+from app.models.screen_layout import ScreenLayout
 from app.models.view import View
 from app.models.screen_mapping import ScreenMapping
 from app.models.pc import PC
@@ -28,6 +31,32 @@ from app.models.pc import PC
 # Database Fixtures
 # ============================================================================
 
+# The tables the db_session tests use. The others need Postgres (partitions,
+# JSONB, INET): tests/integration covers them.
+SQLITE_TABLES = (
+    "sites", "devices", "cameras", "snapshots", "teams", "pcs",
+    "screen_layouts", "screens", "views", "screen_mappings",
+    "site_categories", "site_category_mappings",
+    "site_cameras_layout_config", "site_cameras_layout",
+)
+
+
+@compiles(UUID, "sqlite")
+def _uuid_on_sqlite(_type, _compiler, **_kw):
+    return "CHAR(32)"
+
+
+def _sqlite_metadata():
+    """A copy of the models' tables without the Postgres-only UUID default."""
+    metadata = MetaData()
+    for table in Base.metadata.sorted_tables:
+        for column in table.to_metadata(metadata).columns:
+            default = column.server_default
+            if default is not None and "gen_random_uuid" in str(default.arg):
+                column.server_default = None
+    return metadata
+
+
 @pytest.fixture(scope="function")
 def engine():
     """Create in-memory SQLite engine for testing."""
@@ -36,9 +65,9 @@ def engine():
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    Base.metadata.create_all(engine)
+    metadata = _sqlite_metadata()
+    metadata.create_all(engine, tables=[metadata.tables[name] for name in SQLITE_TABLES])
     yield engine
-    Base.metadata.drop_all(engine)
     engine.dispose()
 
 
@@ -73,11 +102,7 @@ def sample_site(db_session):
     """Create a sample site."""
     site = Site(
         id="SITE_test123",
-        name="Test Site",
-        nvr_username="admin",
-        nvr_password="password123",
-        new=False,
-        use_tcp=False
+        name="Test Site"
     )
     db_session.add(site)
     db_session.commit()
@@ -86,11 +111,29 @@ def sample_site(db_session):
 
 
 @pytest.fixture
-def sample_camera(db_session, sample_site):
+def sample_device(db_session, sample_site):
+    """Create a sample device (the NVR/DVR a site's cameras belong to)."""
+    device = Device(
+        id="DEV_test123",
+        site_id=sample_site.id,
+        name="Test Device",
+        nvr_username="admin",
+        nvr_password="password123",
+        new=False,
+        use_tcp=False
+    )
+    db_session.add(device)
+    db_session.commit()
+    db_session.refresh(device)
+    return device
+
+
+@pytest.fixture
+def sample_camera(db_session, sample_device):
     """Create a sample camera."""
     camera = Camera(
         id="CAM_test456",
-        site_id=sample_site.id,
+        device_id=sample_device.id,
         name="Front Door Camera",
         rtsp_url="rtsp://admin:password@192.168.1.100:554/stream",
         main_stream_url="rtsp://admin:password@192.168.1.100:554/main",
@@ -104,7 +147,17 @@ def sample_camera(db_session, sample_site):
 
 
 @pytest.fixture
-def sample_pc(db_session):
+def sample_layout(db_session):
+    """Create a sample screen layout."""
+    layout = ScreenLayout(id="lay_test", name="Test Layout", team_id="TEAM_test")
+    db_session.add(layout)
+    db_session.commit()
+    db_session.refresh(layout)
+    return layout
+
+
+@pytest.fixture
+def sample_pc(db_session, sample_layout):
     """Create a sample PC."""
     pc = PC(
         id="pc_test789",
@@ -112,6 +165,8 @@ def sample_pc(db_session):
         ip_address="192.168.1.50",
         gpu_type="NVIDIA RTX 3060",
         role="controller",
+        team_id="TEAM_test",
+        screen_layout_id=sample_layout.id,
         auth_token="test_token_123",
         token_expiry=int(time.time()) + 86400,
         last_connected=int(time.time()),
@@ -124,11 +179,11 @@ def sample_pc(db_session):
 
 
 @pytest.fixture
-def sample_screen(db_session, sample_pc):
+def sample_screen(db_session, sample_layout):
     """Create a sample screen."""
     screen = Screen(
-        id=f"{sample_pc.id}_screen_abc",
-        pc_id=sample_pc.id,
+        id="screen_abc",
+        screen_layout_id=sample_layout.id,
         name="Monitor 1",
         rows=3,
         columns=3,
@@ -158,17 +213,15 @@ def sample_view(db_session, sample_screen):
 
 
 @pytest.fixture
-def sample_screen_mapping(db_session, sample_pc, sample_screen, sample_view, sample_site, sample_camera):
+def sample_screen_mapping(db_session, sample_screen, sample_view, sample_device, sample_camera):
     """Create a sample screen mapping."""
     mapping = ScreenMapping(
-        pc_id=sample_pc.id,
         screen_id=sample_screen.id,
         view_id=sample_view.id,
         slot_row=1,
         slot_col=1,
-        site_id=sample_site.id,
-        camera_id=sample_camera.id,
-        playing_state=False
+        device_id=sample_device.id,
+        camera_id=sample_camera.id
     )
     db_session.add(mapping)
     db_session.commit()
@@ -199,46 +252,6 @@ def sample_camera_config():
                         "name": "Lobby",
                         "rtsp_url": "rtsp://admin:pass@word@192.168.1.101:554/stream",
                         "main_stream_url": None
-                    }
-                }
-            }
-        }
-    }
-
-
-@pytest.fixture
-def sample_pc_config():
-    """Sample PC configuration."""
-    return {
-        "pcs": {
-            "pc_123": {
-                "name": "Office PC 1",
-                "screens": {
-                    "pc_123_screen_abc": {
-                        "name": "Monitor 1",
-                        "layout": {"rows": 2, "columns": 2},
-                        "switching_interval": 10
-                    }
-                }
-            }
-        },
-        "mappings": {
-            "screen_to_cameras": {
-                "pc_123": {
-                    "pc_123_screen_abc": {
-                        "view_1": {
-                            "slot_1_1": {
-                                "slot_row": 1,
-                                "slot_col": 1,
-                                "site_id": "SITE_123",
-                                "camera_id": "CAM_456",
-                                "site_name": "Main Office",
-                                "camera_name": "Front Door",
-                                "rtsp_url": "rtsp://admin:password@192.168.1.100:554/stream",
-                                "use_tcp": False,
-                                "playing_state": False
-                            }
-                        }
                     }
                 }
             }
