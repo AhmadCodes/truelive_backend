@@ -10,7 +10,9 @@ FakeRedis. The layout comes from the real config_loader and config_generator.
   same layout (same config_id, same address path, a new token) without a
   pc_deployments row or an audit entry;
 * a reconnect whose acknowledgement is missing gets one delivery;
-* a failure report makes the worker reopen the closed session, once.
+* a failure report makes the worker reopen the closed session, once;
+* a Verkada camera goes only to the station whose reported Core is 1.3.3 or
+  later, and to the other one as soon as its Client reports the update.
 
 Prerequisites (failing, never skipping, without them): the local Postgres
 (TRUELIVE_TEST_PG_ADMIN_URL) and an interpreter that can run the eventlet
@@ -50,6 +52,9 @@ from app.models.view import View
 from app.schemas import station_protocol as sp
 from app.services import deploy_service as ds
 from app.services.stream_providers import engine as sp_engine
+from app.services.stream_providers import registry
+from app.services.stream_providers.base import Address
+from app.services.stream_providers.verkada import VerkadaProvider
 from app.services.system_settings_service import system_settings_service
 from app.utils.url_processor import make_provider_ref
 from tests.fake_lumana import FakeLumana
@@ -258,3 +263,100 @@ def test_deploy_renewal_reconnect_and_failure_report(scratch_db, monkeypatch):
     assert "Stream addresses" in text_log and "stream_provider_tasks.tick" in text_log
     for secret in [key, fernet_key, token, jwt_secret, sender_secret, "?token=", "/v2/file/"] + list(lumana.tokens):
         assert secret not in text_log
+
+
+class _Verkada(VerkadaProvider):
+    """The real type's Core rule; the address is made here instead of at Verkada."""
+
+    def mint(self, settings, camera_id, previous, http, last_info=None):
+        return Address(url=f"https://v.example/s.m3u8?camera_id={camera_id}&jwt=x", expires_at=sp_engine.now() + 1800)
+
+    def probe(self, address, http):
+        return True
+
+
+def test_core_version_reported_at_registration_decides_about_verkada(scratch_db, monkeypatch):
+    db_engine = create_engine(scratch_db)
+    Session = sessionmaker(bind=db_engine, autoflush=False)
+    jwt_secret, sender_secret = secrets.token_hex(24), secrets.token_urlsafe(32)
+    redis_server = FakeRedis()
+    client = redis_py.Redis.from_url(redis_server.url)
+    fernet_key = Fernet.generate_key().decode()
+    monkeypatch.setattr(system_settings_service, "fernet", Fernet(fernet_key.encode()))
+    monkeypatch.setattr(system_settings_service, "key_status", "ok")
+    monkeypatch.setattr(sp_engine, "_redis", client)
+    monkeypatch.setitem(registry.PROVIDER_TYPES, "verkada", _Verkada())
+    monkeypatch.setattr(settings, "WEBSOCKET_HOST", "127.0.0.1")
+    monkeypatch.setattr(settings, "RELAY_SENDER_SECRET", sender_secret)
+    monkeypatch.setattr(settings, "DEPLOY_INJECT_CONFIG_ID", True)
+    pcs = ("PC_v_old", "PC_v_new")
+    tokens = {pc: _mint(pc, jwt_secret) for pc in pcs}
+    with Session() as db:
+        db.add_all([Team(id="TEAM_v", name="V"), Site(id="SITE_v", name="V site")])
+        db.flush()
+        db.add_all([ScreenLayout(id="LAYOUT_v", name="V wall", team_id="TEAM_v"),
+                    Device(id="DEV_v", name="V device", site_id="SITE_v", nvr_username="f", nvr_password="f")])
+        provider = StreamProvider(name="Verkada main", type="verkada", settings={},
+                                  secrets=system_settings_service._encrypt_value(json.dumps({"api_key": "k"})))
+        db.add(provider)
+        db.flush()
+        # hls_capable: the box an admin ticks does not open the way for Verkada.
+        db.add_all([PC(id=pc, name=pc, role="controller", team_id="TEAM_v", screen_layout_id="LAYOUT_v",
+                       auth_token=tokens[pc], hls_capable=True) for pc in pcs])
+        db.add(Screen(id="SCREEN_v", screen_layout_id="LAYOUT_v", name="Monitor 1", rows=1, columns=1,
+                      switching_interval=10))
+        db.flush()
+        db.add(View(id="VIEW_v", screen_id="SCREEN_v", name="View 1", layout_rows=1, layout_columns=1, view_number=1))
+        db.add(Camera(id="CAM_v", device_id="DEV_v", name="V cam", rtsp_url=make_provider_ref(provider.id, "cam1")))
+        db.flush()
+        db.add(ScreenMapping(screen_id="SCREEN_v", view_id="VIEW_v", slot_row=1, slot_col=1, device_id="DEV_v",
+                             camera_id="CAM_v"))
+        db.commit()
+
+    def url(station):
+        return _cells(station.configs[-1]["content"])["CAM_v"]["url"]
+
+    def stored(pc_id, version):
+        with db_engine.connect() as conn:
+            return conn.execute(text("SELECT core_installed_version FROM pc_health WHERE pc_id = :p"),
+                                {"p": pc_id}).scalar() == version
+
+    relay = Relay(scratch_db, jwt_secret, sender_secret, REDIS_URL=redis_server.url, STREAM_PROVIDERS_ENABLED="true",
+                  SETTINGS_ENCRYPTION_KEY=fernet_key)
+    stations = []
+    try:
+        monkeypatch.setattr(settings, "WEBSOCKET_PORT", relay.port)
+        # Registered like Client 1.3.1: pc_id, token and Core's version.
+        for pc, version in zip(pcs, ("1.3.2+4be6dce", "1.3.3+abc1234")):
+            stations.append(Pc(relay.url, pc, tokens[pc], versions={"core_installed_version": version}))
+            _wait(lambda: stored(pc, version), LIMIT_S, "the version was not stored")
+        old, new = stations
+        with Session() as db:
+            summary = ds.deploy_config_to_pcs(db.query(PC).filter(PC.id.in_(pcs)).all(), db,
+                                              trigger=ds.TRIGGER_LAYOUT_DEPLOY)
+        results = {r["pc_id"]: r for r in summary["results"]}
+        assert "TrueLive Live 1.3.3" in results["PC_v_old"]["message"]
+        assert results["PC_v_new"]["provider_streams"]["unresolved"] == []
+        _wait(lambda: old.configs and new.configs, LIMIT_S, "a station never got the deploy")
+        assert url(old).endswith("code=core-too-old") and "jwt=" in url(new)
+
+        # Core is updated in place: the Client registers again on the same connection.
+        old.sio.emit("register", {"pc_id": "PC_v_old", "auth_token": tokens["PC_v_old"],
+                                  "core_installed_version": "1.3.3+abc1234"})
+        _wait(lambda: stored("PC_v_old", "1.3.3+abc1234"), LIMIT_S, "the new version was not stored")
+        assert old.errors == []
+
+        def served():
+            with Session() as db:
+                sp_engine.tick(db)
+            return "jwt=" in url(old)
+
+        _wait(served, LIMIT_S, "the updated station never got the camera's address")
+        assert url(old) == url(new)
+    finally:
+        for station in stations:
+            station.close()
+        relay.stop()
+        client.close()
+        redis_server.stop()
+        db_engine.dispose()

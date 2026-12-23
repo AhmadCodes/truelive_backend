@@ -73,8 +73,10 @@ ERROR_CODES = {AUTH: CODE_KEY, NOT_FOUND: CODE_CAMERA, LIMIT: CODE_LIMIT, UNAVAI
                INVALID: CODE_UNAVAILABLE}
 
 MSG_REMOVED = "The stream provider of this camera was removed."
-MSG_OLD_CORE = ("This station is not confirmed to run TrueLive Live 1.3.0 or later; provider cameras are not "
+MSG_OLD_CORE = ("This station is not confirmed to run TrueLive Live {}.{}.{} or later; provider cameras are not "
                 "sent to it.")
+MSG_OLD_CORE_TYPE = ("This station has not reported TrueLive Live {}.{}.{} or later (reported by TrueLive Client 1.3.1 "
+                     "and later); cameras of this provider are not sent to it.")
 MSG_PENDING = "The provider has not answered yet; the address follows when it does."
 MSG_NOT_PLAYING = "The provider gave an address, but it does not play (is the camera online?)"
 MSG_DISABLED = "Stream providers are turned off on this server."
@@ -310,14 +312,15 @@ def _version(value: Any) -> Optional[Tuple[int, int, int]]:
     return (int(match.group(1)), int(match.group(2)), int(match.group(3) or 0)) if match else None
 
 
-def core_supports_hls(pc, health) -> bool:
-    """True when the station is known to run Core 1.3.0 or later. A version a
-    Client reported decides; without one, the admin-set ``pcs.hls_capable``."""
+def core_supports_hls(pc, health, min_core: Tuple[int, int, int] = MIN_CORE) -> bool:
+    """True when the station is known to run Core ``min_core`` or later. A
+    version a Client reported decides; without one, the admin-set
+    ``pcs.hls_capable``, which vouches for MIN_CORE and nothing newer."""
     for name in ("core_running_version", "core_installed_version", "core_version"):
         parsed = _version(getattr(health, name, None)) if health is not None else None
         if parsed is not None:
-            return parsed >= MIN_CORE
-    return getattr(pc, "hls_capable", None) is True
+            return parsed >= min_core
+    return min_core <= MIN_CORE and getattr(pc, "hls_capable", None) is True
 
 
 def _sources(payload: dict) -> Iterator[dict]:
@@ -386,7 +389,26 @@ def _record_refs(rec: dict) -> List[str]:
     return sorted(set((rec.get("refs") or {}).values()))
 
 
-def resolve_layout(payload: dict, resolved: Dict[str, Resolved], core_ok: bool = True):
+def core_blocks(db, refs: Iterable[str], pc, health) -> Dict[str, Resolved]:
+    """The references whose provider type needs a newer Core than this
+    station is known to run, as unresolved results. They get no address: no
+    mint, no probe, no renewal on behalf of this station."""
+    from app.models.stream_provider import StreamProvider as Row
+
+    owner = {ref: (parse_provider_ref(ref) or (None,))[0] for ref in refs}
+    ids = {provider_id for provider_id in owner.values() if provider_id}
+    types = dict(db.query(Row.id, Row.type).filter(Row.id.in_(ids)).all()) if ids else {}
+    out: Dict[str, Resolved] = {}
+    for ref, provider_id in owner.items():
+        impl = registry.get(types.get(provider_id))
+        needed = impl.min_core if impl is not None else MIN_CORE
+        if not core_supports_hls(pc, health, needed):
+            text = MSG_OLD_CORE if needed <= MIN_CORE else MSG_OLD_CORE_TYPE
+            out[ref] = Resolved(None, CODE_OLD_CORE, text.format(*needed))
+    return out
+
+
+def resolve_layout(payload: dict, resolved: Dict[str, Resolved]):
     """``(copy with every reference replaced, {source id: reference},
     [{ref, camera_id, camera_name, code, message}] of the cells that are not
     playable)``. A reference that is no cell of this wall (only listed in
@@ -400,8 +422,7 @@ def resolve_layout(payload: dict, resolved: Dict[str, Resolved], core_ok: bool =
     def swap(ref, _source, _item):
         if ref not in wall:
             return PLACEHOLDER + CODE_NOT_ON_WALL
-        result = (resolved.get(ref) or Resolved(None, CODE_PENDING, MSG_PENDING)) if core_ok else Resolved(
-            None, CODE_OLD_CORE, MSG_OLD_CORE)
+        result = resolved.get(ref) or Resolved(None, CODE_PENDING, MSG_PENDING)
         if result.url:
             return result.url
         unresolved.setdefault(ref, {"ref": ref, **cameras.get(ref, {}), "code": result.code,
@@ -412,12 +433,12 @@ def resolve_layout(payload: dict, resolved: Dict[str, Resolved], core_ok: bool =
     return out, cells, [unresolved[ref] for ref in sorted(unresolved)]
 
 
-def fingerprint(refs: Iterable[str], resolved: Dict[str, Resolved], core_ok: bool = True) -> str:
+def fingerprint(refs: Iterable[str], resolved: Dict[str, Resolved]) -> str:
     """sha256 over the sorted (reference, address or unresolved code) pairs."""
     pairs = []
     for ref in sorted(set(refs)):
-        result = resolved.get(ref) if core_ok else None
-        pairs.append([ref, (result.url or result.code) if result else (CODE_PENDING if core_ok else CODE_OLD_CORE)])
+        result = resolved.get(ref)
+        pairs.append([ref, (result.url or result.code) if result else CODE_PENDING])
     return hashlib.sha256(json.dumps(pairs, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
@@ -847,14 +868,15 @@ def refresh_pc(db, pc_id: str, reason: str, sender=None, *, cfg: Optional[Dict[s
     if pc is None:
         redis_client().delete(f"{PREFIX}pc:{pc_id}")
         return {"status": "no_pc"}
-    core_ok = core_supports_hls(pc, health)
     refs = _record_refs(rec)
-    if core_ok and reason in ("connect", "failure"):
+    blocks = core_blocks(db, refs, pc, health)
+    if reason in ("connect", "failure"):
         # A station's failure report is always checked; a connect check trusts a fresh answer.
-        check_addresses(db, refs if check_refs is None else check_refs, cfg, immediate=True,
-                        skip_recent=reason == "connect")
-    resolved = resolve_refs(db, refs, budget_sec=REFRESH_BUDGET_SEC, cfg=cfg) if core_ok else {}
-    current = fingerprint(refs, resolved, core_ok)
+        check_addresses(db, [ref for ref in (refs if check_refs is None else check_refs) if ref not in blocks], cfg,
+                        immediate=True, skip_recent=reason == "connect")
+    resolved = {**resolve_refs(db, [ref for ref in refs if ref not in blocks], budget_sec=REFRESH_BUDGET_SEC, cfg=cfg),
+                **blocks}
+    current = fingerprint(refs, resolved)
     # Probing and resolving took seconds. From here to the saved record the PC's send lock is
     # held (a deploy holds it too) and the record is read again: a deploy that came meanwhile
     # is never followed by the layout it replaced, and two refreshes never both deliver.
@@ -867,16 +889,16 @@ def refresh_pc(db, pc_id: str, reason: str, sender=None, *, cfg: Optional[Dict[s
         rec = pc_record(db, pc_id)
         if not rec or rec.get("config_id") != config_id or rec.get("none") or rec.get("blocked"):
             return {"status": "superseded"}
-        return _send_refresh(pc_id, reason, sender, cfg, rec, refs, resolved, core_ok, current)
+        return _send_refresh(pc_id, reason, sender, cfg, rec, refs, resolved, current)
     finally:
         _unlock(lock, owner)
 
 
 def _send_refresh(pc_id: str, reason: str, sender, cfg: Dict[str, float], rec: dict, refs: List[str],
-                  resolved: Dict[str, Resolved], core_ok: bool, current: str) -> Dict[str, Any]:
+                  resolved: Dict[str, Resolved], current: str) -> Dict[str, Any]:
     from app.services import deploy_service
 
-    payload, _cells, unresolved = resolve_layout(rec["layout"], resolved, core_ok)
+    payload, _cells, unresolved = resolve_layout(rec["layout"], resolved)
     same = current == rec.get("sent_fingerprint")
     if same and rec.get("sent_id") and _get_text(f"ack:{pc_id}") == rec["sent_id"]:
         return {"status": "current"}
@@ -970,13 +992,14 @@ def _tick(db, sender) -> Dict[str, Any]:
         if not rec or rec.get("none") or rec.get("blocked"):
             continue
         records[pc_id] = rec
-        if core_supports_hls(pcs[pc_id], healths.get(pc_id)):
-            in_use.update(_record_refs(rec))
+        refs = _record_refs(rec)
+        in_use.update(set(refs) - set(core_blocks(db, refs, pcs[pc_id], healths.get(pc_id))))
     for ref in in_use:
         client.set(PREFIX + _ref_key("use", ref), str(t), ex=ADDR_TTL_SEC)
 
     # c. Renew all in-use addresses of a provider when its first one is due,
-    #    so a station gets one delivery per cycle, not one per camera.
+    #    so a station gets one delivery per cycle, not one per camera. A camera whose renewal
+    #    fails stays due: it is asked for alone (with its backoff), or it would renew them all each tick.
     by_provider: Dict[str, List[Tuple[str, dict]]] = {}
     for ref in in_use:
         rec = _load(_ref_key("addr", ref))
@@ -984,9 +1007,12 @@ def _tick(db, sender) -> Dict[str, Any]:
             by_provider.setdefault(parse_provider_ref(ref)[0], []).append((ref, rec))
     renewed = 0
     for provider_id, items in by_provider.items():
-        if any(t >= (rec.get("renew_at") or 0) for _ref, rec in items):
-            resolve_refs(db, [ref for ref, _rec in items], budget_sec=RENEW_BUDGET_SEC, force=True, cfg=cfg)
-            renewed += len(items)
+        due = [(ref, rec) for ref, rec in items if t >= (rec.get("renew_at") or 0)]
+        if any(not rec.get("last_error") for _ref, rec in due):
+            due = items
+        if due:
+            resolve_refs(db, [ref for ref, _rec in due], budget_sec=RENEW_BUDGET_SEC, force=True, cfg=cfg)
+            renewed += len(due)
 
     # d. The server-side check (replaces failure reports for Client 1.2.0).
     probed = check_addresses(db, sorted(in_use), cfg) if cfg["watch_interval_sec"] > 0 else 0
@@ -1051,7 +1077,9 @@ def _camera_status(ref: str, t: float) -> dict:
     if not usable:
         state = "error" if error else "unused"
     elif error:
-        state = "expiring" if rec.get("expires_at") and rec["expires_at"] - t <= EXPIRING_SEC else "error"
+        # An address that never lives longer than EXPIRING_SEC (Verkada) is not "expiring" all its life.
+        soon = min(EXPIRING_SEC, ((rec.get("expires_at") or 0) - (rec.get("minted_at") or 0)) / 4)
+        state = "expiring" if rec.get("expires_at") and rec["expires_at"] - t <= soon else "error"
     else:
         state = "ok"
     return {
@@ -1112,7 +1140,7 @@ def status_for_pc(db, pc_id: str) -> Optional[dict]:
             return out
         cameras = {ref: (rec.get("cameras") or {}).get(ref) or {} for ref in _record_refs(rec)}  # wall cells
         pc, health = _pc_and_health(db, pc_id)
-        core_ok = core_supports_hls(pc, health)
+        blocks = core_blocks(db, cameras, pc, health)
         t = now()
         providers = load_providers(db, [parse_provider_ref(ref)[0] for ref in cameras])
         renewals = []
@@ -1120,8 +1148,8 @@ def status_for_pc(db, pc_id: str) -> Optional[dict]:
             entry = providers.get(parse_provider_ref(ref)[0])
             status = _camera_status(ref, t)
             addr = _load(_ref_key("addr", ref)) or {}
-            if not core_ok:
-                code, message = CODE_OLD_CORE, MSG_OLD_CORE
+            if ref in blocks:
+                code, message = blocks[ref].code, blocks[ref].message
             elif entry is None:
                 code, message = CODE_REMOVED, MSG_REMOVED
             elif entry.error:

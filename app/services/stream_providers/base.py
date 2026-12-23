@@ -2,6 +2,8 @@
 The stream provider interface. One subclass per vendor; the engine
 (engine.py) is written against this and knows no vendor.
 """
+import base64
+import json
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Tuple
 
@@ -19,10 +21,11 @@ INVALID = "invalid"          # the stored settings are not usable
 class ProviderField:
     name: str
     label: str
-    kind: str  # "text" | "url" | "secret" | "int"
+    kind: str  # "text" | "url" | "secret" | "int" | "choice"
     required: bool = True
     default: Any = None
     help: str = ""
+    options: Tuple[Tuple[str, str], ...] = ()  # "choice" only: (value, label) pairs
 
 
 @dataclass
@@ -42,10 +45,21 @@ class ProviderError(Exception):
         self.message = message
 
 
+def jwt_exp(token: str) -> Optional[float]:
+    """The ``exp`` claim, read without verifying (the token is the vendor's)."""
+    try:
+        body = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        return float(claims["exp"])
+    except Exception:
+        return None
+
+
 class StreamProvider:
     type_id: str = ""
     label: str = ""
     fields: Tuple[ProviderField, ...] = ()
+    min_core: Tuple[int, int, int] = (1, 3, 0)  # the oldest TrueLive Live that plays this vendor's streams
 
     def check(self, settings: dict, http: httpx.Client) -> str:
         """Prove the settings work without opening a stream. Returns operator

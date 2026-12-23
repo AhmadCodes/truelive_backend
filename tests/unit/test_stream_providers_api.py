@@ -103,11 +103,25 @@ def _camera(api, camera_id, url, expected=201):
 
 def test_types_describe_the_form(api):
     types = api.client.get(f"{BASE}/types").json()
-    assert [t["type"] for t in types] == ["lumana"]
+    assert [t["type"] for t in types] == ["lumana", "verkada"]
     assert [(f["name"], f["kind"], f["required"]) for f in types[0]["fields"]] == [
         ("api_key", "secret", True), ("base_url", "url", False)]
+    region, quality = [f for f in types[1]["fields"] if f["kind"] == "choice"]
+    assert region["default"] == "api.verkada.com" and ["api.oh.verkada.com", "United States East (Ohio)"] in region["options"]
+    assert quality["default"] == "low_res" and quality["options"] == [["low_res", "Low"], ["high_res", "High"]]
     register_fixed()
-    assert {t["type"] for t in api.client.get(f"{BASE}/types").json()} == {"lumana", "fixed"}
+    assert {t["type"] for t in api.client.get(f"{BASE}/types").json()} == {"lumana", "verkada", "fixed"}
+
+
+def test_choice_fields_take_only_listed_values(api):
+    body = {"name": "Cloud", "type": "verkada", "settings": {"api_key": new_key(), "org_id": "o",
+                                                             "region": "evil.example"}}
+    refused = api.client.post(BASE, json=body)
+    assert refused.status_code == 422 and "Region" in refused.text and "evil" not in refused.text
+    del body["settings"]["region"]
+    created = api.client.post(BASE, json=body)
+    assert created.status_code == 201, created.text
+    assert created.json()["settings"] == {"org_id": "o", "region": "api.verkada.com", "resolution": "low_res"}
 
 
 def test_create_list_update(api):

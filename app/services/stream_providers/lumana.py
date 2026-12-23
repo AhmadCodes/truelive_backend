@@ -5,27 +5,15 @@ token (a JWT, 5 hours), so a renewal changes only the query string; a start
 without it always opens a new session; a closed session is revived by a start
 with its id; an unknown camera answers 400 and opens nothing.
 """
-import base64
-import json
 from typing import Optional
 
 import httpx
 
 from app.services.stream_providers.base import (AUTH, NOT_FOUND, UNAVAILABLE, Address, ProviderError,
-                                                ProviderField, StreamProvider)
+                                                ProviderField, StreamProvider, jwt_exp)
 
 DEFAULT_BASE_URL = "https://access.lumana.ai"
 CHECK_CAMERA_ID = "000000000000000000000000"  # never a real camera: the start answers 400 when the key works
-
-
-def jwt_exp(token: str) -> Optional[float]:
-    """The ``exp`` claim, read without verifying (the token is the vendor's)."""
-    try:
-        body = token.split(".")[1]
-        claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
-        return float(claims["exp"])
-    except Exception:
-        return None
 
 
 class LumanaProvider(StreamProvider):

@@ -313,7 +313,7 @@ def _resolve_provider_streams(db, pcs: Sequence[PC], targets: List[_Target]) -> 
     # Only the cells of a wall get an address; a camera that is merely listed in LocationUris does not.
     refs = {t.pc_id: engine.wall_refs(t.payload) for t in with_refs}
     by_id = {pc.id: pc for pc in pcs}
-    core_ok: Dict[str, bool] = {}
+    blocks: Dict[str, Dict[str, Any]] = {}  # cameras a station's Core cannot play, per PC
     resolved: Dict[str, Any] = {}
     try:
         from app.models.pc_tracking import PcHealth
@@ -321,9 +321,10 @@ def _resolve_provider_streams(db, pcs: Sequence[PC], targets: List[_Target]) -> 
         healths = {h.pc_id: h for h in db.query(PcHealth).filter(
             PcHealth.pc_id.in_([t.pc_id for t in with_refs])).all()}
         for target in with_refs:
-            core_ok[target.pc_id] = engine.core_supports_hls(by_id.get(target.pc_id), healths.get(target.pc_id))
+            blocks[target.pc_id] = engine.core_blocks(db, refs[target.pc_id], by_id.get(target.pc_id),
+                                                      healths.get(target.pc_id))
         cfg = engine.config(db)
-        wanted = [ref for t in with_refs if core_ok[t.pc_id] for ref in refs[t.pc_id]]
+        wanted = [ref for t in with_refs for ref in refs[t.pc_id] if ref not in blocks[t.pc_id]]
         resolved = engine.resolve_refs(db, wanted, budget_sec=cfg["deploy_resolve_budget_sec"], cfg=cfg)
         db.commit()  # end the read transaction before the relay call
     except Exception as exc:
@@ -334,9 +335,9 @@ def _resolve_provider_streams(db, pcs: Sequence[PC], targets: List[_Target]) -> 
         except Exception:
             pass
     for target in with_refs:
-        ok = core_ok.get(target.pc_id, False)
-        target.resolved_payload, _cells, unresolved = engine.resolve_layout(target.payload, resolved, ok)
-        target.provider_fingerprint = engine.fingerprint(refs[target.pc_id], resolved, ok)
+        own = {**resolved, **blocks.get(target.pc_id, {})}
+        target.resolved_payload, _cells, unresolved = engine.resolve_layout(target.payload, own)
+        target.provider_fingerprint = engine.fingerprint(refs[target.pc_id], own)
         target.provider_streams = {
             "total": len(refs[target.pc_id]),
             "unresolved": [{"camera_id": u.get("camera_id"), "code": u["code"], "message": u["message"]}

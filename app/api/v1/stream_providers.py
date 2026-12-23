@@ -99,6 +99,8 @@ def _split_fields(impl, values: Dict[str, Any], row: Optional[StreamProvider]) -
                 raise _invalid(f"{f.label} must be a whole number") from None
         else:
             value = str(value)
+            if f.kind == "choice" and value not in dict(f.options):
+                raise _invalid(f"{f.label}: choose one of the listed values")
         plain[f.name] = value
     return plain, {k: v for k, v in secrets.items() if k in known}, written
 

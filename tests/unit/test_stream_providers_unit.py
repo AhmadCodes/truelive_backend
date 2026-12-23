@@ -23,6 +23,7 @@ from tests.fake_lumana import FakeLumana
 from tests.stream_provider_testkit import Clock, new_key
 
 PID = "0b0e8a52-6f0f-4d4e-9d0a-5f2a1c3e7b11"
+OLD_CORE = engine.Resolved(None, engine.CODE_OLD_CORE, "too old")
 
 
 # --------------------------------------------------------------------------- #
@@ -80,7 +81,7 @@ def test_fingerprint_follows_addresses_and_codes():
     renewed = dict(ok, **{a: engine.Resolved("https://h/a?token=2", engine.OK, "")})
     failed = dict(ok, **{a: engine.Resolved(None, engine.CODE_KEY, "x")})
     assert len({base, engine.fingerprint([a, b], renewed), engine.fingerprint([a, b], failed),
-                engine.fingerprint([a, b], {}), engine.fingerprint([a, b], ok, core_ok=False)}) == 5
+                engine.fingerprint([a, b], {}), engine.fingerprint([a, b], dict.fromkeys(ok, OLD_CORE))}) == 5
     assert "token" not in base and len(base) == 64
 
 
@@ -101,6 +102,9 @@ def test_core_supports_hls(flag, health, expected):
     names = ("core_running_version", "core_installed_version", "core_version")
     row = SimpleNamespace(**{n: (health or {}).get(n) for n in names}) if health is not None else None
     assert engine.core_supports_hls(SimpleNamespace(hls_capable=flag), row) is expected
+    # A type that needs a newer Core: the flag never vouches for it, a reported version does.
+    newer = str((health or {}).get("core_installed_version")) == "v1.10.0"
+    assert engine.core_supports_hls(SimpleNamespace(hls_capable=flag), row, (1, 3, 3)) is newer
 
 
 # --------------------------------------------------------------------------- #
@@ -157,9 +161,9 @@ def test_resolve_layout_placeholders():
     assert out["screens"][0]["source_groups"][0][0]["url"].endswith("/stream-unavailable?code=pending")
     full = {a: engine.Resolved("https://h/a?token=T", engine.OK, ""), b: engine.Resolved("https://h/b?token=T",
                                                                                         engine.OK, "")}
-    out, _cells, unresolved = engine.resolve_layout(layout, full, core_ok=False)
+    out, _cells, unresolved = engine.resolve_layout(layout, dict.fromkeys(full, OLD_CORE))
     assert {u["code"] for u in unresolved} == {"core-too-old"} and "token=" not in json.dumps(out)
-    assert "1.3.0 or later" in unresolved[0]["message"]
+    assert unresolved[0]["message"] == OLD_CORE.message
     for code in ("provider-removed", "camera-not-found", "limit-reached", "provider-unavailable"):
         out, _c, _u = engine.resolve_layout(layout, {a: engine.Resolved(None, code, "m"), b: full[b]})
         assert out["screens"][0]["source_groups"][0][0]["url"] == engine.PLACEHOLDER + code
@@ -286,6 +290,6 @@ def test_registry_describes_fields_without_values():
         fields["api_key"]["default"] is None
     assert fields["base_url"] == {"name": "base_url", "label": "API address", "kind": "url", "required": False,
                                   "default": "https://access.lumana.ai",
-                                  "help": "Leave the default unless Lumana gave you another address."}
+                                  "help": "Leave the default unless Lumana gave you another address.", "options": ()}
     assert set(fields) == {"api_key", "base_url"} and registry.get("lumana") is not None
     assert registry.get("nope") is None

@@ -1,16 +1,23 @@
 # Stream providers
 
-A stream provider is an account at a camera vendor that hands out HLS stream addresses on request. TrueLive fetches the address of each of the provider's cameras, puts it into the layout sent to a station, and renews it before it expires. Nobody pastes stream addresses. Lumana is the first provider type; others are added as backend modules (see the developer part).
+A stream provider is an account at a camera vendor that hands out HLS stream addresses on request. TrueLive fetches the address of each of the provider's cameras, puts it into the layout sent to a station, and renews it before it expires. Nobody pastes stream addresses. Provider types: Lumana and Verkada; others are added as backend modules (see the developer part).
 
-Backend 1.2.0, portal 0.3.0. Stations need TrueLive Live (Core) 1.3.0 or later; 1.3.1 renews without a visible interruption.
+Which versions a station needs:
+
+| Provider | TrueLive Live (Core) | TrueLive Client |
+|---|---|---|
+| Lumana | 1.3.0 or later; 1.3.1 renews without a visible interruption | any; before 1.3.1 tick the box on the PC's Edit form |
+| Verkada | 1.3.3 or later | 1.3.1 or later (it reports the Core version; the box does not count) |
 
 ## For operators
 
 ### Add a provider
 
 1. Portal, **Stream providers** (admins only), **Add provider**.
-2. Give it a name, pick the type (Lumana) and enter the type's fields. For Lumana: the API key, and the API address (leave the default unless Lumana gave you another).
-3. **Test** asks the vendor whether the key works. It opens no stream.
+2. Give it a name, pick the type and enter the type's fields.
+   - Lumana: the API key, and the API address (leave the default unless Lumana gave you another).
+   - Verkada: an API key that may stream live video, the organization ID (both in Verkada Command, Admin, API & Integrations), the region the organization's data is stored in, and the picture quality. Low is the default; the quality counts for every camera of the account. For some cameras in High, add the account a second time with High.
+3. **Test** asks the vendor whether the key works. It opens no stream. Verkada checks the organization ID only when a camera is used: a wrong one shows as "Verkada does not know this camera ID in this organization" on every camera.
 
 The key is stored encrypted on the server and is never shown again: the page says only that a key is set and when it was changed. To replace it, use **Edit** and type the new key; leaving the box empty keeps the stored one. Two accounts at the same vendor are two providers.
 
@@ -26,8 +33,8 @@ On the camera form choose **From a provider** as the source, pick the provider a
 
 ### Stations
 
-- **Core version.** A station gets provider addresses only when it runs TrueLive Live 1.3.0 or later. TrueLive Client 1.2.0 does not report the Core version, so tick **Runs TrueLive Live 1.3.0 or later** on the PC's Edit form. A version a later Client reports wins over the box. Without it the provider cells of that station stay dark and the PC's health panel says why. Older Core cannot play HLS.
-- **Delivery mode.** Set the Client's delivery mode to **Both** on stations with provider cameras. In the default mode **File** every renewal restarts TrueLive Live and the whole wall blanks for some seconds.
+- **Core version.** A station gets the cameras of a provider only when it runs the TrueLive Live version that provider needs (table above). TrueLive Client before 1.3.1 does not report the Core version, so for Lumana tick **Runs TrueLive Live 1.3.0 or later** on the PC's Edit form. A version a later Client reports wins over the box. Until then those cells of the station stay dark and the PC's health panel says why; the rest of the wall plays, also the cameras of another provider the station can play. Older Core cannot play HLS.
+- **Delivery mode.** Use **Both** on stations with provider cameras. It is the default from TrueLive Client 1.3.1, which also changes a station set to **File** to **Both**. In an older Client in the mode **File** every renewal restarts TrueLive Live and the whole wall blanks for some seconds: every few hours with Lumana, every 15 minutes with Verkada.
 - Each renewal shows the Client's "Configuration Applied" balloon for 3 seconds.
 
 ### What the statuses mean
@@ -43,7 +50,7 @@ On the camera tables, under the camera's provider and ID:
 | Camera unknown | The vendor does not know this camera ID. |
 | Session limit | The vendor said its session limit is reached (only provider types that can tell; Lumana cannot, see Limits). |
 | Provider not answering | The vendor did not answer, or answered with an error; the message names the HTTP status and, for Lumana, how many live sessions were open at the last count. Stations keep the address they have until it expires; the server keeps trying (after 30 s, then doubling up to 15 minutes). |
-| Address expiring | The vendor has not given a fresh address and the current one ends within 30 minutes. |
+| Address expiring | The vendor has not given a fresh address and the current one ends within 30 minutes (Verkada: within the last 7 minutes of its 30). |
 
 On a PC's health panel, **Provider cameras**: when stream addresses were last sent, whether the station acknowledged them, when the next renewal is due, and every camera that is not playable with its reason. "The layout changed since the last deploy" means the server lost its copy of what the station runs and the layout was edited since: deploy to that PC. Renewals are not deploys and do not appear in the deploy history.
 
@@ -52,13 +59,15 @@ A provider cell that cannot be resolved fails alone; the rest of the layout depl
 ### Limits
 
 - **Lumana limits the live sessions per Lumana Core** (the recorder at the site): 5 per camera on that Core, at least 12 (Lumana support, 2026-11-20; the "10" in Lumana's API reference is out of date). Every session on the Core counts, also people watching in Lumana's own apps. TrueLive uses one session per camera, shared by all stations and by the portal's test stream and live view. The Stream providers page shows the number of live sessions Lumana reported last. Lumana does not say when the limit is the reason for a refusal: the camera then shows "Lumana answered HTTP *status*; *n* live session(s) were open at the last count".
+- **Verkada addresses live 30 minutes** and are renewed after 15. A station that cannot reach the TrueLive server loses its Verkada cells after 15 to 30 minutes, until it reconnects. Verkada has no session to open or give back and reports no session count.
+- **Verkada's request limits are not known for many cameras.** Verkada answers "too many requests" when an organization passes its limit; the camera then shows that text.
 - **Only cameras that are a cell on the wall get an address.** A layout also lists every camera of a cell's site for the location window. A provider camera in that list plays there only if it is a cell somewhere on the same station's wall (any screen, any view); the others stay dark in the location window. Otherwise every camera of a site would hold a vendor session for every wall that shows one of them.
 - A session is given back (the vendor's stop call) 5 minutes after the camera left every wall, and 5 minutes after the last portal test or live view of a camera that is on no wall. A station that is switched off or cannot reach the server keeps its sessions until its addresses expire: it may still be playing, and it gets the same addresses back when it returns.
 - **A station with cameras of two providers gets one automatic delivery per provider at each renewal** (addresses are renewed per provider), each with the Client's balloon. Two automatic deliveries to one station are at least 60 seconds apart.
 - A camera whose stream does not answer although the vendor gives an address is not delivered again and again: the station keeps its address and plays as soon as the stream is back (TrueLive Live retries by itself every 30 seconds).
-- **A typed-in HLS address whose query selects the stream** (for example `.../live.m3u8?cam=1`): TrueLive Live 1.3.1 treats a change of the query alone as a renewed token and keeps the running stream. After changing only the query of such a camera, restart TrueLive Live on the station (or change the address before the `?` as well).
+- **A typed-in HLS address whose query selects the stream** (for example `.../live.m3u8?cam=1`): TrueLive Live 1.3.1 treats a change of the query alone as a renewed token and keeps the running stream. TrueLive Live 1.3.3 takes a different `camera_id` in the query as another camera; other query fields still count as a renewal. After changing only the query of such a camera, restart TrueLive Live on the station (or change the address before the `?` as well).
 - Camera snapshots are taken from a provider camera only while a station is using it.
-- A station that cannot reach the TrueLive server for longer than an address lives (Lumana: 5 hours) loses its provider cells until it reconnects.
+- A station that cannot reach the TrueLive server for longer than an address lives (5 hours) loses its Lumana cells until it reconnects.
 - `STREAM_PROVIDERS_ENABLED=false` in `.env` turns the feature off: provider cells are not resolved and nothing is renewed.
 
 ### Settings
@@ -86,7 +95,8 @@ Run `alembic upgrade head` (migration `016_stream_providers`: one new table, one
 - A provider camera is stored as `cameras.rtsp_url = provider://<provider id>/<camera id, percent-encoded>` (`app/utils/url_processor.py`). The reference holds no secret and never reaches a station.
 - `app/services/stream_providers/engine.py` knows no vendor. At deploy it resolves the references of all targets in one bounded, parallel pass and replaces them in a copy of the layout (`url` and every `LocationUris` entry); the deploy's content hash stays the one of the unresolved layout. Only a reference that is a cell (`url`) of that layout is resolved; one that is merely listed in `LocationUris` becomes the placeholder with the code `not-on-wall` and causes no vendor call. What cannot be resolved becomes `http://127.0.0.1:9/stream-unavailable?code=<code>`, which Core fails for that cell only. The code is in the query, so a change of code is a query-only change that Core 1.3.1 adopts without rebuilding the view.
 - Redis (`truelive:sp:*`) holds the minted address per camera and, per PC, the unresolved layout as deployed plus a fingerprint of what was sent. Everything there is encrypted with the settings Fernet and can be lost: it is rebuilt from the database, and a PC's layout only when it still hashes to the PC's latest deploy.
-- Celery beat runs `stream_provider_tasks.tick` every 30 s: renew all in-use addresses of a provider when the first is due, probe addresses in use and ask again for ones that stopped answering, deliver to stations whose addresses or acknowledgement are behind, release addresses that are on no wall. An address that was asked for again and still does not play keeps its place (no delivery) and backs off like a failed request.
+- Celery beat runs `stream_provider_tasks.tick` every 30 s: renew all in-use addresses of a provider when the first is due (one whose last request failed is asked for alone, or a dead camera would renew the whole account every tick), probe addresses in use and ask again for ones that stopped answering, deliver to stations whose addresses or acknowledgement are behind, release addresses that are on no wall. An address that was asked for again and still does not play keeps its place (no delivery) and backs off like a failed request.
+- `core_blocks` decides per camera whether the station's Core plays the provider type (`min_core`). A blocked camera gets the code `core-too-old`, no mint and no probe on behalf of that station.
 - A layout is sent to a PC under the Redis lock `truelive:sp:lock:pc:<pc id>`: a deploy holds it from before its send until its answers are recorded (only when provider cameras exist), a renewal takes it, reads the PC's record again and gives up when a deploy came meanwhile. So a renewal never follows a deploy with the layout the deploy replaced, and two renewals never both deliver.
 - A renewal is delivered through the relay's sender event `refresh_config`: the same layout with the same root `config_id`, forwarded as the `config` event, with no `pc_deployments` row and no audit entry. The station's ACK is written to `truelive:sp:ack:<pc id>`.
 - The relay queues `refresh_pc` when a station registers and `station_failed` when a `station_status` lists failed cells (once per minute per PC). A connect check does not repeat the probe of an address that answered within the last 10 seconds, so many stations connecting at once ask the vendor once per camera.
@@ -97,7 +107,8 @@ Run `alembic upgrade head` (migration `016_stream_providers`: one new table, one
 One module and its tests; the engine, the API and the portal do not change.
 
 1. `app/services/stream_providers/<vendor>.py`: subclass `StreamProvider` (`base.py`).
-   - `type_id`, `label`, and `fields`: `ProviderField(name, label, kind, required, default, help)` with `kind` one of `text`, `url`, `secret`, `int`. The portal builds its form from these; `secret` fields are stored encrypted and never returned.
+   - `type_id`, `label`, and `fields`: `ProviderField(name, label, kind, required, default, help)` with `kind` one of `text`, `url`, `secret`, `int`, `choice` (`options`: the allowed values with their labels; anything else is refused). The portal builds its form from these; `secret` fields are stored encrypted and never returned.
+   - `min_core`: the oldest Core that plays the vendor's streams, `(1, 3, 0)` by default. The PC's checkbox vouches for 1.3.0 only.
    - `mint(settings, camera_id, previous, http, last_info)` returns `Address(url, expires_at, handle, info)`. `settings` is the stored fields with the secrets decrypted. `previous` is the address minted before: renew it if the vendor can (the engine keeps `handle` for that). `expires_at` is Unix time or `None`. `info` is non-secret and shown to operators; `sessions` in it (and `limit`, when the vendor has a fixed one) gives the session count on the Stream providers page.
    - `check(settings, http)` proves the settings work without opening a stream and returns a short text.
    - `release(...)` gives an address back, if the vendor has such a call. `probe(address, http)` defaults to "the playlist answers 200 and starts with `#EXTM3U`".
@@ -112,5 +123,5 @@ If the vendor's renewed address keeps its path and changes only the query string
 ```
 python -m pytest tests/unit/test_stream_providers_unit.py tests/unit/test_stream_providers_engine.py \
     tests/unit/test_stream_providers_api.py tests/unit/test_relay_stream_providers.py \
-    tests/unit/test_stream_providers_review.py -o addopts='' -p no:cacheprovider
+    tests/unit/test_stream_providers_review.py tests/unit/test_verkada_provider.py -o addopts='' -p no:cacheprovider
 ```
