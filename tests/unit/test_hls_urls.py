@@ -243,7 +243,9 @@ def test_preview_ffmpeg_command(build):
 
 def test_ffmpeg_failure_log_keeps_the_error_and_masks_the_token(caplog):
     banner = "ffmpeg version 7.1 Copyright (c) 2000-2026 the FFmpeg developers\n" + "  configuration: --x\n" * 40
-    error = f"Error opening input file {HLS_URLS[0]}\nServer returned 5XX Server Error reply\n"
+    # The last 500 characters begin inside this address (Verkada's are that long).
+    long_url = "https://hls.example.com/s.m3u8?org_id=o&jwt=" + TOKEN * 40 + "&type=stream"
+    error = f"Error opening input file {long_url}\nServer returned 5XX Server Error reply\n"
 
     class _Stream:
         def __init__(self, data):

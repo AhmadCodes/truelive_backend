@@ -308,9 +308,10 @@ async def _pump_ffmpeg_to_ws(
                     logger.error(
                         "ffmpeg exited with error for camera %s (%s) exit=%s stderr=%r",
                         camera_id, label, rc,
-                        # The tail holds the error (the head is the banner); URLs carry tokens.
+                        # The tail holds the error (the head is the banner); URLs carry tokens,
+                        # so they are masked before the cut: half a URL is not recognized.
                         _ANY_URL.sub(lambda m: redact_camera_url(m.group(0)),
-                                     stderr_bytes.decode("utf-8", errors="ignore")[-500:]),
+                                     stderr_bytes.decode("utf-8", errors="ignore"))[-500:],
                     )
                 return
             await ws.send_bytes(chunk)

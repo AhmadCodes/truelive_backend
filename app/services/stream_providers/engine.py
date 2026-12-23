@@ -104,6 +104,7 @@ TICK_LOCK_SEC = 120
 POOL_SIZE = 8
 BACKOFF_FIRST_SEC = 30
 BACKOFF_MAX_SEC = 900
+BACKOFF_MAX_SHORT_SEC = 120  # an address that lives an hour or less leaves no time for longer pauses
 EXPIRY_GUARD_SEC = 30      # an address this close to its expiry is not handed out
 EXPIRING_SEC = 1800        # status "expiring" from here on when no fresh address came
 NO_EXPIRY_LIFE_SEC = 3600  # renewal rhythm of an address whose provider gives no expiry
@@ -519,9 +520,11 @@ def _mint_one(entry: _Provider, camera_id: str, cfg: Dict[str, float], revive: b
         t = now()
         if error is not None:
             failures = int(rec.get("failures") or 0) + 1
+            short = (rec.get("expires_at") or 0) - (rec.get("minted_at") or 0) <= 3600 if rec.get("url") else False
             rec.update(last_error=error.message, last_error_code=error.code, last_error_at=t, failures=failures,
                        not_playing=False,
-                       next_try_at=t + min(BACKOFF_FIRST_SEC * 2 ** (failures - 1), BACKOFF_MAX_SEC))
+                       next_try_at=t + min(BACKOFF_FIRST_SEC * 2 ** (failures - 1),
+                                           BACKOFF_MAX_SHORT_SEC if short else BACKOFF_MAX_SEC))
             _save(key, rec, ADDR_TTL_SEC)
             logger.warning(f"Stream provider {entry.name}: no address for a camera ({error.code}: {error.message}); "
                            f"next try in {int(rec['next_try_at'] - t)} s")

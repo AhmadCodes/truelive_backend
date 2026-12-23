@@ -285,6 +285,37 @@ def test_address_that_does_not_play_shows_its_reason(rig):
     assert engine.status_for_cameras([target])[target]["state"] == "expiring"
 
 
+def test_short_outage_at_the_renewal_reaches_no_station(rig, monkeypatch):
+    """Verkada is away from minute 15 to 23 of a 30-minute address: it is asked again in time, and the
+    station gets the new address, never the placeholder that would rebuild its view."""
+    rig.add_pc("PC_A", core_installed_version="1.3.3")
+    rig.set_layout("PC_A", [ref(rig.vid, 1)])
+    rig.deploy("PC_A")
+    start, good, sent = rig.clock.t, rig.verkada.mint, []
+
+    def mint(*args, **kwargs):
+        if 15 * 60 <= rig.clock.t - start < 23 * 60:
+            raise ProviderError(UNAVAILABLE, "Verkada did not answer")
+        return good(*args, **kwargs)
+    monkeypatch.setattr(rig.verkada, "mint", mint)
+    first = cell_urls(rig.station.last("PC_A"))["src-0"]
+    while rig.clock.t - start < 32 * 60:
+        rig.clock.advance(30)
+        rig.tick()
+        sent.append(cell_urls(rig.station.last("PC_A"))["src-0"])
+    assert all(url.startswith("https://v.example/") for url in sent)
+    changed = next(i for i, url in enumerate(sent, 1) if url != first) * 30
+    assert 23 * 60 <= changed <= 26 * 60
+
+
+def test_address_goes_out_although_the_camera_does_not_play(rig):
+    rig.verkada.playing = False
+    rig.add_pc("PC_A", core_installed_version="1.3.3")
+    rig.set_layout("PC_A", [ref(rig.vid, 1)])
+    rig.deploy("PC_A")
+    assert "jwt=1" in cell_urls(rig.station.last("PC_A"))["src-0"]
+
+
 def test_failing_camera_does_not_renew_the_others(rig, monkeypatch):
     fixed = register_fixed()
     provider_id = rig.add_provider("Fixed one", type_id="fixed", settings={"host": "https://f.example"}, secrets_={})
